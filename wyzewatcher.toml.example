@@ -1,0 +1,44 @@
+# WyzeWatcher Configuration
+# Copy this file to `wyzewatcher.toml`.
+#
+# SECURITY: Do NOT put your Wyze account password in this file!
+# Instead, run `./target/release/wyzewatcher login` once to authenticate interactively
+# (hidden password prompt) and save only the OAuth tokens (0600) to `token_cache`.
+# You can also pass `API_ID` and `API_KEY` via environment variables.
+
+[wyze]
+# Optional: leave blank to be prompted during `wyzewatcher login` or pass via API_ID / API_KEY env vars
+api_id = ""
+api_key = ""
+# Where OAuth tokens are stored (permissions set to 0600)
+token_cache = ".wyzewatcher-tokens.json"
+
+[server]
+bind = "0.0.0.0:8080"
+# Optional Basic Auth for the web dashboard & API (recommended on shared LANs)
+# auth_username = "admin"
+# auth_password = "change_me"
+
+[streaming]
+# "on_demand" connects to a camera only while a browser is watching (recommended).
+# "always_on" keeps streams hot for instant page loads.
+mode = "on_demand"
+# Seconds to keep an on-demand stream alive after the last viewer disconnects
+idle_timeout_secs = 30
+# Preferred stream quality: "hd" (1080p on v3 / 2.5K on v4) or "sd"
+quality = "hd"
+# Enable audio relay (PCMU/Opus)
+enable_audio = true
+
+# Optional per-camera overrides (matched by Wyze nickname or MAC address).
+# For Wyze Cam v4 with official native RTSP enabled (Camera Settings -> Advanced Settings -> RTSP),
+# adding an `rtsp_url` connects directly over LAN RTSP with zero cloud dependency!
+#
+# [[cameras]]
+# name = "Front Porch"
+# rtsp_url = "rtsp://username:password@192.168.1.50/live"
+# quality = "hd"
+#
+# [[cameras]]
+# name = "Garage"
+# enabled = false

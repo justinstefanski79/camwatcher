@@ -1,0 +1,15 @@
+[Unit]
+Description=WyzeWatcher — Native Wyze Cam v3/v4 Web Monitoring Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/wyzewatcher
+ExecStart=/opt/wyzewatcher/wyzewatcher serve --config /opt/wyzewatcher/wyzewatcher.toml
+Restart=on-failure
+RestartSec=5
+Environment=RUST_LOG=wyzewatcher=info
+
+[Install]
+WantedBy=multi-user.target

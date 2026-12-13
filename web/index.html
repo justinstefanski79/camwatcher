@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WyzeWatcher — Local Camera Monitor</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <h1>WyzeWatcher</h1>
+      <span id="cam-summary" class="summary">Loading cameras…</span>
+    </div>
+    <div class="controls">
+      <div class="grid-picker" role="group" aria-label="Grid layout">
+        <button data-cols="1" title="1 column">1×1</button>
+        <button data-cols="2" class="active" title="2 columns">2×2</button>
+        <button data-cols="3" title="3 columns">3×3</button>
+      </div>
+      <button id="refresh-btn" class="btn">Refresh</button>
+    </div>
+  </header>
+
+  <main id="grid" class="camera-grid cols-2"></main>
+
+  <template id="camera-card-tpl">
+    <article class="camera-card">
+      <div class="card-header">
+        <div class="title-group">
+          <h2 class="cam-name"></h2>
+          <div class="badges">
+            <span class="badge model"></span>
+            <span class="badge proto"></span>
+            <span class="badge res"></span>
+          </div>
+        </div>
+        <span class="status-pill">idle</span>
+      </div>
+      <div class="video-wrap">
+        <video autoplay playsinline muted></video>
+        <div class="overlay-msg">Connecting…</div>
+      </div>
+      <div class="card-footer">
+        <span class="meta"></span>
+        <div class="card-actions">
+          <button class="btn-sm mute-btn" title="Toggle audio">🔇 Muted</button>
+          <button class="btn-sm snap-btn" title="Save PNG snapshot">📷 Snap</button>
+          <button class="btn-sm reconnect-btn" title="Reconnect stream">↻</button>
+          <button class="btn-sm fs-btn" title="Fullscreen">⛶</button>
+        </div>
+      </div>
+    </article>
+  </template>
+
+  <script src="/app.js"></script>
+</body>
+</html>
