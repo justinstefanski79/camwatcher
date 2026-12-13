@@ -180,6 +180,13 @@ impl CameraSlot {
         *guard = None;
     }
 
+    pub async fn stop(&self) {
+        let mut guard = self.runner.lock().await;
+        if let Some(runner) = guard.take() {
+            let _ = runner.shutdown_tx.send(true);
+        }
+    }
+
     pub async fn subscribe(self: &Arc<Self>) -> StreamSubscription {
         self.viewers.fetch_add(1, Ordering::SeqCst);
         self.ensure_started().await;
@@ -222,9 +229,14 @@ impl Drop for StreamSubscription {
     }
 }
 
-pub struct StreamHub {
+struct HubInner {
     slots: HashMap<String, Arc<CameraSlot>>,
     order: Vec<String>,
+}
+
+pub struct StreamHub {
+    inner: RwLock<HubInner>,
+    streaming_cfg: StreamingConfig,
 }
 
 impl StreamHub {
@@ -233,6 +245,33 @@ impl StreamHub {
         tokens: Option<WyzeTokens>,
         streaming_cfg: StreamingConfig,
     ) -> Arc<Self> {
+        let (slots, order) = Self::build_slots(cameras, tokens, &streaming_cfg);
+        let hub = Arc::new(Self {
+            inner: RwLock::new(HubInner { slots, order }),
+            streaming_cfg: streaming_cfg.clone(),
+        });
+
+        if streaming_cfg.mode == StreamMode::AlwaysOn {
+            let hub_clone = Arc::clone(&hub);
+            tokio::spawn(async move {
+                let slots_to_start: Vec<Arc<CameraSlot>> = {
+                    let guard = hub_clone.inner.read().await;
+                    guard.slots.values().cloned().collect()
+                };
+                for slot in slots_to_start {
+                    slot.ensure_started().await;
+                }
+            });
+        }
+
+        hub
+    }
+
+    fn build_slots(
+        cameras: Vec<CameraInfo>,
+        tokens: Option<WyzeTokens>,
+        streaming_cfg: &StreamingConfig,
+    ) -> (HashMap<String, Arc<CameraSlot>>, Vec<String>) {
         let mut slots = HashMap::new();
         let mut order = Vec::with_capacity(cameras.len());
         for cam in cameras {
@@ -241,32 +280,54 @@ impl StreamHub {
             order.push(id.clone());
             slots.insert(id, slot);
         }
-        let hub = Arc::new(Self { slots, order });
-
-        if streaming_cfg.mode == StreamMode::AlwaysOn {
-            let hub_clone = Arc::clone(&hub);
-            tokio::spawn(async move {
-                for id in &hub_clone.order {
-                    if let Some(slot) = hub_clone.slots.get(id) {
-                        slot.ensure_started().await;
-                    }
-                }
-            });
-        }
-
-        hub
+        (slots, order)
     }
 
-    pub fn get(&self, camera_id: &str) -> Option<Arc<CameraSlot>> {
-        self.slots.get(camera_id).cloned()
+    /// Hot-reload the hub with a freshly discovered set of cameras (e.g. after web UI login).
+    pub async fn reload(&self, cameras: Vec<CameraInfo>, tokens: Option<WyzeTokens>) {
+        let old_slots: Vec<Arc<CameraSlot>> = {
+            let guard = self.inner.read().await;
+            guard.slots.values().cloned().collect()
+        };
+        for slot in old_slots {
+            slot.stop().await;
+        }
+
+        let (slots, order) = Self::build_slots(cameras, tokens, &self.streaming_cfg);
+        let new_slots: Vec<Arc<CameraSlot>> = slots.values().cloned().collect();
+        {
+            let mut guard = self.inner.write().await;
+            guard.slots = slots;
+            guard.order = order;
+        }
+
+        if self.streaming_cfg.mode == StreamMode::AlwaysOn {
+            for slot in new_slots {
+                slot.ensure_started().await;
+            }
+        }
+    }
+
+    pub async fn get(&self, camera_id: &str) -> Option<Arc<CameraSlot>> {
+        self.inner.read().await.slots.get(camera_id).cloned()
+    }
+
+    pub async fn camera_count(&self) -> usize {
+        self.inner.read().await.order.len()
     }
 
     pub async fn list_statuses(&self) -> Vec<CameraRuntimeStatus> {
-        let mut out = Vec::with_capacity(self.order.len());
-        for id in &self.order {
-            if let Some(slot) = self.slots.get(id) {
-                out.push(slot.status().await);
-            }
+        let slots: Vec<Arc<CameraSlot>> = {
+            let guard = self.inner.read().await;
+            guard
+                .order
+                .iter()
+                .filter_map(|id| guard.slots.get(id).cloned())
+                .collect()
+        };
+        let mut out = Vec::with_capacity(slots.len());
+        for slot in slots {
+            out.push(slot.status().await);
         }
         out
     }
@@ -285,7 +346,7 @@ mod tests {
             ..Default::default()
         };
         let hub = StreamHub::new(demo_cameras(), None, cfg);
-        let slot = hub.get("front-porch-v4").unwrap();
+        let slot = hub.get("front-porch-v4").await.unwrap();
 
         let mut sub = slot.subscribe().await;
         let pkt = tokio::time::timeout(Duration::from_secs(2), sub.rx.recv())

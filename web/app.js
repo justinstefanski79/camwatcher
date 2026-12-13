@@ -2,8 +2,22 @@ const grid = document.getElementById("grid");
 const summary = document.getElementById("cam-summary");
 const cardTpl = document.getElementById("camera-card-tpl");
 const refreshBtn = document.getElementById("refresh-btn");
+const accountBtn = document.getElementById("account-btn");
+
+const loginModal = document.getElementById("login-modal");
+const loginClose = document.getElementById("login-close");
+const loginForm = document.getElementById("login-form");
+const loginError = document.getElementById("login-error");
+const loginSubmit = document.getElementById("login-submit");
+const logoutBtn = document.getElementById("logout-btn");
+
+const mfaForm = document.getElementById("mfa-form");
+const mfaError = document.getElementById("mfa-error");
+const mfaSubmit = document.getElementById("mfa-submit");
+const mfaBack = document.getElementById("mfa-back");
 
 const activePeers = new Map();
+let currentChallengeId = null;
 
 document.querySelectorAll(".grid-picker button").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -14,6 +28,108 @@ document.querySelectorAll(".grid-picker button").forEach((btn) => {
 });
 
 refreshBtn.addEventListener("click", () => loadCameras());
+accountBtn.addEventListener("click", () => openLoginModal());
+loginClose.addEventListener("click", () => closeLoginModal());
+
+mfaBack.addEventListener("click", () => {
+  currentChallengeId = null;
+  mfaForm.classList.add("hidden");
+  loginForm.classList.remove("hidden");
+  mfaError.classList.add("hidden");
+});
+
+function openLoginModal() {
+  loginError.classList.add("hidden");
+  mfaError.classList.add("hidden");
+  mfaForm.classList.add("hidden");
+  loginForm.classList.remove("hidden");
+  loginModal.classList.remove("hidden");
+}
+
+function closeLoginModal() {
+  loginModal.classList.add("hidden");
+}
+
+loginForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  loginError.classList.add("hidden");
+  loginSubmit.disabled = true;
+  loginSubmit.textContent = "Signing in…";
+
+  try {
+    const resp = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_id: document.getElementById("f-api-id").value,
+        api_key: document.getElementById("f-api-key").value,
+        email: document.getElementById("f-email").value,
+        password: document.getElementById("f-password").value,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+
+    if (data.status === "mfa_required") {
+      currentChallengeId = data.challenge_id;
+      loginForm.classList.add("hidden");
+      mfaForm.classList.remove("hidden");
+      document.getElementById("f-mfa-code").value = "";
+      document.getElementById("f-mfa-code").focus();
+      return;
+    }
+
+    document.getElementById("f-password").value = "";
+    closeLoginModal();
+    await checkAuthAndLoad();
+  } catch (err) {
+    loginError.textContent = err.message;
+    loginError.classList.remove("hidden");
+  } finally {
+    loginSubmit.disabled = false;
+    loginSubmit.textContent = "Sign In";
+  }
+});
+
+mfaForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  mfaError.classList.add("hidden");
+  mfaSubmit.disabled = true;
+  mfaSubmit.textContent = "Verifying…";
+
+  try {
+    const resp = await fetch("/api/auth/mfa", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        challenge_id: currentChallengeId,
+        code: document.getElementById("f-mfa-code").value,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    document.getElementById("f-password").value = "";
+    currentChallengeId = null;
+    closeLoginModal();
+    await checkAuthAndLoad();
+  } catch (err) {
+    mfaError.textContent = err.message;
+    mfaError.classList.remove("hidden");
+  } finally {
+    mfaSubmit.disabled = false;
+    mfaSubmit.textContent = "Verify & Connect";
+  }
+});
+
+logoutBtn.addEventListener("click", async () => {
+  await fetch("/api/auth/logout", { method: "POST" });
+  logoutBtn.classList.add("hidden");
+  await checkAuthAndLoad();
+});
 
 async function connectWhep(cam, videoEl, overlayEl, statusEl) {
   const existing = activePeers.get(cam.id);
@@ -138,7 +254,7 @@ async function loadCameras() {
 
     summary.textContent = `${cameras.length} camera${cameras.length === 1 ? "" : "s"}`;
     if (cameras.length === 0) {
-      grid.innerHTML = `<div class="empty-state">No cameras configured or discovered yet. Check <code>wyzewatcher.toml</code> or run with <code>--demo</code>.</div>`;
+      grid.innerHTML = `<div class="empty-state">No cameras loaded yet. Click <strong>Wyze Login</strong> above to sign in with your Wyze account and API key.</div>`;
       return;
     }
     cameras.forEach(renderCameraCard);
@@ -146,6 +262,27 @@ async function loadCameras() {
     summary.textContent = "Disconnected";
     grid.innerHTML = `<div class="empty-state">Failed to load cameras: ${err.message}</div>`;
   }
+}
+
+async function checkAuthAndLoad() {
+  try {
+    const resp = await fetch("/api/auth/status");
+    if (resp.ok) {
+      const status = await resp.json();
+      if (status.demo) {
+        accountBtn.textContent = "Demo Mode";
+        logoutBtn.classList.add("hidden");
+      } else if (status.authenticated) {
+        accountBtn.textContent = "Wyze Account";
+        logoutBtn.classList.remove("hidden");
+      } else {
+        accountBtn.textContent = "Wyze Login";
+        logoutBtn.classList.add("hidden");
+        openLoginModal();
+      }
+    }
+  } catch (_) {}
+  await loadCameras();
 }
 
 async function pollStatus() {
@@ -171,5 +308,5 @@ async function pollStatus() {
   } catch (_) {}
 }
 
-loadCameras();
+checkAuthAndLoad();
 setInterval(pollStatus, 4000);

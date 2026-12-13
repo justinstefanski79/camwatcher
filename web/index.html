@@ -11,7 +11,7 @@
     <div class="brand">
       <span class="dot"></span>
       <h1>WyzeWatcher</h1>
-      <span id="cam-summary" class="summary">Loading cameras…</span>
+      <span id="cam-summary" class="summary">Loading…</span>
     </div>
     <div class="controls">
       <div class="grid-picker" role="group" aria-label="Grid layout">
@@ -20,10 +20,62 @@
         <button data-cols="3" title="3 columns">3×3</button>
       </div>
       <button id="refresh-btn" class="btn">Refresh</button>
+      <button id="account-btn" class="btn btn-primary">Wyze Login</button>
     </div>
   </header>
 
   <main id="grid" class="camera-grid cols-2"></main>
+
+  <!-- In-app Wyze Sign-In Modal -->
+  <div id="login-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="login-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="login-title">Sign in to Wyze</h2>
+        <button id="login-close" class="btn-sm" title="Close">✕</button>
+      </div>
+      <p class="modal-note">
+        Your Wyze password is sent once to Wyze to obtain an OAuth token and is <strong>never</strong> saved to disk.
+        Generate a free API ID &amp; Key at <a href="https://developer-api-console.wyze.com/" target="_blank" rel="noreferrer">developer-api-console.wyze.com</a>.
+      </p>
+
+      <form id="login-form">
+        <label>
+          <span>Wyze Developer API ID (Key ID)</span>
+          <input id="f-api-id" type="text" autocomplete="off" required placeholder="e.g. a1b2c3d4-..." />
+        </label>
+        <label>
+          <span>Wyze Developer API Key</span>
+          <input id="f-api-key" type="password" autocomplete="off" required placeholder="Your Wyze API Key" />
+        </label>
+        <label>
+          <span>Wyze Account Email</span>
+          <input id="f-email" type="email" autocomplete="username" required placeholder="you@example.com" />
+        </label>
+        <label>
+          <span>Wyze Account Password</span>
+          <input id="f-password" type="password" autocomplete="current-password" required placeholder="Never saved to disk" />
+        </label>
+        <div id="login-error" class="form-error hidden"></div>
+        <div class="modal-actions">
+          <button id="logout-btn" type="button" class="btn hidden">Sign Out</button>
+          <button id="login-submit" type="submit" class="btn btn-primary">Sign In</button>
+        </div>
+      </form>
+
+      <form id="mfa-form" class="hidden">
+        <p class="modal-note">Enter the 6-digit verification code from your Authenticator app:</p>
+        <label>
+          <span>2FA Authenticator Code</span>
+          <input id="f-mfa-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required placeholder="123456" />
+        </label>
+        <div id="mfa-error" class="form-error hidden"></div>
+        <div class="modal-actions">
+          <button id="mfa-back" type="button" class="btn">Back</button>
+          <button id="mfa-submit" type="submit" class="btn btn-primary">Verify &amp; Connect</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <template id="camera-card-tpl">
     <article class="camera-card">

@@ -24,6 +24,16 @@ pub struct WyzeTokens {
     pub obtained_at: DateTime<Utc>,
 }
 
+/// Outcome of step 1 of Wyze login (before optional TOTP 2FA).
+#[derive(Debug, Clone)]
+pub enum LoginStepResult {
+    Authenticated(WyzeTokens),
+    MfaRequired {
+        verification_id: String,
+        password_hash: String,
+    },
+}
+
 #[derive(Debug, Deserialize)]
 struct LoginResponse {
     access_token: Option<String>,
@@ -149,19 +159,26 @@ impl WyzeAuthClient {
         Ok(tokens)
     }
 
-    async fn login_with_credentials<F>(
-        &self,
-        email: &str,
-        password: &str,
-        mfa_code_provider: F,
-    ) -> Result<WyzeTokens>
-    where
-        F: FnOnce() -> Result<String>,
-    {
+    pub fn save_tokens_to_cache(&self, tokens: &WyzeTokens) -> Result<()> {
+        save_tokens(&self.cfg.token_cache, tokens).with_context(|| {
+            format!(
+                "Failed to save Wyze token cache to {}",
+                self.cfg.token_cache.display()
+            )
+        })
+    }
+
+    pub fn clear_token_cache(&self) -> Result<()> {
+        if self.cfg.token_cache.exists() {
+            std::fs::remove_file(&self.cfg.token_cache)?;
+        }
+        Ok(())
+    }
+
+    /// Step 1 of login: submit email + password. Returns either tokens or an MFA challenge.
+    pub async fn begin_login(&self, email: &str, password: &str) -> Result<LoginStepResult> {
         if email.is_empty() || password.is_empty() {
-            return Err(anyhow!(
-                "Wyze email and password are required to mint tokens. Run `wyzewatcher login`."
-            ));
+            return Err(anyhow!("Wyze email and password are required"));
         }
         if self.cfg.api_id.is_empty() || self.cfg.api_key.is_empty() {
             return Err(anyhow!(
@@ -189,60 +206,26 @@ impl WyzeAuthClient {
             .context("Failed to parse Wyze login response")?;
 
         if let (Some(access), Some(refresh)) = (resp.access_token, resp.refresh_token) {
-            return Ok(WyzeTokens {
+            return Ok(LoginStepResult::Authenticated(WyzeTokens {
                 access_token: access,
                 refresh_token: refresh,
                 user_id: resp.user_id,
                 obtained_at: Utc::now(),
-            });
+            }));
         }
 
-        // Check if 2FA TOTP is requested
         if let Some(opts) = resp.mfa_options {
             if opts.iter().any(|o| o == "TotpVerificationCode") {
-                let code = mfa_code_provider()?;
                 let verification_id = resp
                     .mfa_details
                     .and_then(|d| d.totp_apps)
                     .and_then(|apps| apps.into_iter().next())
                     .map(|a| a.app_id)
                     .ok_or_else(|| anyhow!("Wyze 2FA response missing TOTP app_id"))?;
-
-                info!("Submitting TOTP 2FA verification code");
-                let mfa_resp: LoginResponse = self
-                    .http
-                    .post(WYZE_LOGIN_URL)
-                    .header("keyid", &self.cfg.api_id)
-                    .header("apikey", &self.cfg.api_key)
-                    .json(&json!({
-                        "email": email,
-                        "password": password_hash,
-                        "mfa_type": "TotpVerificationCode",
-                        "verification_id": verification_id,
-                        "verification_code": code,
-                    }))
-                    .send()
-                    .await
-                    .context("Failed to submit Wyze 2FA login")?
-                    .json()
-                    .await
-                    .context("Failed to parse Wyze 2FA response")?;
-
-                if let (Some(access), Some(refresh)) =
-                    (mfa_resp.access_token, mfa_resp.refresh_token)
-                {
-                    return Ok(WyzeTokens {
-                        access_token: access,
-                        refresh_token: refresh,
-                        user_id: mfa_resp.user_id,
-                        obtained_at: Utc::now(),
-                    });
-                }
-                return Err(anyhow!(
-                    "Wyze 2FA login failed (code={:?}): {}",
-                    mfa_resp.error_code,
-                    mfa_resp.description.unwrap_or_default()
-                ));
+                return Ok(LoginStepResult::MfaRequired {
+                    verification_id,
+                    password_hash,
+                });
             }
             return Err(anyhow!(
                 "Wyze account requires unsupported 2FA method: {:?}. Enable Authenticator App (TOTP).",
@@ -255,6 +238,72 @@ impl WyzeAuthClient {
             resp.error_code,
             resp.description.unwrap_or_else(|| "unknown error".into())
         ))
+    }
+
+    /// Step 2 of login (when 2FA TOTP is enabled): submit the 6-digit code.
+    pub async fn complete_totp_login(
+        &self,
+        email: &str,
+        password_hash: &str,
+        verification_id: &str,
+        code: &str,
+    ) -> Result<WyzeTokens> {
+        info!("Submitting TOTP 2FA verification code");
+        let mfa_resp: LoginResponse = self
+            .http
+            .post(WYZE_LOGIN_URL)
+            .header("keyid", &self.cfg.api_id)
+            .header("apikey", &self.cfg.api_key)
+            .json(&json!({
+                "email": email,
+                "password": password_hash,
+                "mfa_type": "TotpVerificationCode",
+                "verification_id": verification_id,
+                "verification_code": code.trim(),
+            }))
+            .send()
+            .await
+            .context("Failed to submit Wyze 2FA login")?
+            .json()
+            .await
+            .context("Failed to parse Wyze 2FA response")?;
+
+        if let (Some(access), Some(refresh)) = (mfa_resp.access_token, mfa_resp.refresh_token) {
+            return Ok(WyzeTokens {
+                access_token: access,
+                refresh_token: refresh,
+                user_id: mfa_resp.user_id,
+                obtained_at: Utc::now(),
+            });
+        }
+
+        Err(anyhow!(
+            "Wyze 2FA login failed (code={:?}): {}",
+            mfa_resp.error_code,
+            mfa_resp.description.unwrap_or_default()
+        ))
+    }
+
+    async fn login_with_credentials<F>(
+        &self,
+        email: &str,
+        password: &str,
+        mfa_code_provider: F,
+    ) -> Result<WyzeTokens>
+    where
+        F: FnOnce() -> Result<String>,
+    {
+        match self.begin_login(email, password).await? {
+            LoginStepResult::Authenticated(tokens) => Ok(tokens),
+            LoginStepResult::MfaRequired {
+                verification_id,
+                password_hash,
+            } => {
+                let code = mfa_code_provider()?;
+                self.complete_totp_login(email, &password_hash, &verification_id, &code)
+                    .await
+            }
+        }
     }
 
     pub async fn refresh_tokens(&self, current: &WyzeTokens) -> Result<WyzeTokens> {

@@ -116,15 +116,20 @@ async fn main() -> Result<()> {
             if let Some(b) = bind {
                 cfg.server.bind = b;
             }
-            let (cameras, tokens) = resolve_cameras(&cfg, cli.demo).await?;
+            let (cameras, tokens) = match resolve_cameras(&cfg, cli.demo).await {
+                Ok(res) => res,
+                Err(e) => {
+                    info!(
+                        "Starting without active Wyze session ({e}); open the web UI to sign in."
+                    );
+                    (Vec::new(), None)
+                }
+            };
             info!("Loaded {} camera(s)", cameras.len());
 
             let hub = StreamHub::new(cameras, tokens, cfg.streaming.clone());
             let bind_addr = cfg.server.bind.clone();
-            let state = AppState {
-                hub,
-                cfg: Arc::new(cfg),
-            };
+            let state = AppState::new(hub, Arc::new(cfg), cli.demo);
             let app = build_router(state);
 
             let listener = tokio::net::TcpListener::bind(&bind_addr)
