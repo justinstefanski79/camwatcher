@@ -215,11 +215,14 @@ async fn auth_login(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => {
+            warn!("Web Wyze login failed for {}: {e}", req.email.trim());
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -294,11 +297,14 @@ async fn auth_mfa(State(state): State<AppState>, Json(req): Json<MfaRequest>) ->
                     .into_response(),
             }
         }
-        Err(e) => (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => {
+            warn!("Web Wyze 2FA login failed for {}: {e}", p.email);
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
     }
 }
 

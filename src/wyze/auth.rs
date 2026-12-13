@@ -41,7 +41,9 @@ struct LoginResponse {
     user_id: Option<String>,
     mfa_options: Option<Vec<String>>,
     mfa_details: Option<MfaDetails>,
-    error_code: Option<i64>,
+    #[serde(alias = "errorCode")]
+    error_code: Option<serde_json::Value>,
+    #[serde(alias = "message", alias = "msg")]
     description: Option<String>,
 }
 
@@ -189,7 +191,7 @@ impl WyzeAuthClient {
         info!("Authenticating with Wyze Developer API as {email}");
         let password_hash = hash_wyze_password(password);
 
-        let resp: LoginResponse = self
+        let http_resp = self
             .http
             .post(WYZE_LOGIN_URL)
             .header("keyid", &self.cfg.api_id)
@@ -200,10 +202,9 @@ impl WyzeAuthClient {
             }))
             .send()
             .await
-            .context("Failed to contact Wyze login API")?
-            .json()
-            .await
-            .context("Failed to parse Wyze login response")?;
+            .context("Failed to contact Wyze login API")?;
+
+        let resp = parse_login_http_response(http_resp).await?;
 
         if let (Some(access), Some(refresh)) = (resp.access_token, resp.refresh_token) {
             return Ok(LoginStepResult::Authenticated(WyzeTokens {
@@ -249,7 +250,7 @@ impl WyzeAuthClient {
         code: &str,
     ) -> Result<WyzeTokens> {
         info!("Submitting TOTP 2FA verification code");
-        let mfa_resp: LoginResponse = self
+        let http_resp = self
             .http
             .post(WYZE_LOGIN_URL)
             .header("keyid", &self.cfg.api_id)
@@ -263,10 +264,9 @@ impl WyzeAuthClient {
             }))
             .send()
             .await
-            .context("Failed to submit Wyze 2FA login")?
-            .json()
-            .await
-            .context("Failed to parse Wyze 2FA response")?;
+            .context("Failed to submit Wyze 2FA login")?;
+
+        let mfa_resp = parse_login_http_response(http_resp).await?;
 
         if let (Some(access), Some(refresh)) = (mfa_resp.access_token, mfa_resp.refresh_token) {
             return Ok(WyzeTokens {
@@ -344,6 +344,54 @@ impl WyzeAuthClient {
             resp.code,
             resp.msg.unwrap_or_default()
         ))
+    }
+}
+
+async fn parse_login_http_response(http_resp: reqwest::Response) -> Result<LoginResponse> {
+    let status = http_resp.status();
+    let reset_by = http_resp
+        .headers()
+        .get("x-ratelimit-reset-by")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body = http_resp
+        .text()
+        .await
+        .context("Failed to read Wyze login response body")?;
+
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_hint = reset_by
+            .map(|r| format!(" Try again after {r}."))
+            .unwrap_or_else(|| " Please wait a few minutes and try again.".to_string());
+        return Err(anyhow!(
+            "Wyze rate-limited login attempts (HTTP 429).{retry_hint}"
+        ));
+    }
+
+    if body.trim().is_empty() {
+        return Err(anyhow!(
+            "Wyze login API returned HTTP {status} with an empty response body"
+        ));
+    }
+
+    match serde_json::from_str::<LoginResponse>(&body) {
+        Ok(parsed) => {
+            if !status.is_success() && parsed.access_token.is_none() && parsed.mfa_options.is_none()
+            {
+                return Err(anyhow!(
+                    "Wyze login rejected (HTTP {status}, code={:?}): {}",
+                    parsed.error_code,
+                    parsed
+                        .description
+                        .unwrap_or_else(|| body.chars().take(200).collect())
+                ));
+            }
+            Ok(parsed)
+        }
+        Err(e) => Err(anyhow!(
+            "Wyze login API returned HTTP {status} with unexpected body ({e}): {}",
+            body.chars().take(200).collect::<String>()
+        )),
     }
 }
 
